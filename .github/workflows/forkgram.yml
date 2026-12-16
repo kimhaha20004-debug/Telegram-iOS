@@ -67,21 +67,30 @@ jobs:
           config["bundle_id"] = "org.forkgram.client"
           config["api_id"] = api_id
           config["api_hash"] = api_hash
+          config["team_id"] = "0000000000"
 
           config["enable_siri"] = False
           config["enable_icloud"] = False
 
-          target.write_text(json.dumps(config, indent=2))
-          target.chmod(0o600)
+          unresolved = []
 
           for key, value in config.items():
               if isinstance(value, str) and "{!" in value:
-                  raise SystemExit(
-                      f"ERROR: Unresolved configuration placeholder: {key}"
-                  )
+                  unresolved.append(key)
+
+          if unresolved:
+              raise SystemExit(
+                  "ERROR: Unresolved configuration placeholders: "
+                  + ", ".join(unresolved)
+              )
+
+          target.write_text(json.dumps(config, indent=2))
+          target.chmod(0o600)
 
           print("ForkGram configuration created")
           print("Bundle ID:", config["bundle_id"])
+          print("Team ID:", config["team_id"])
+          print("API credentials validated")
           PY
 
       - name: Initialize submodules
