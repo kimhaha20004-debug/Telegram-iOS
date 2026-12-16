@@ -1,28 +1,100 @@
+
 name: Build IPA
-on: [workflow_dispatch]
+
+on:
+  workflow_dispatch:
+
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 360
+
     steps:
-      - run: sudo rm -rf /Users/runner/Library/Android* /usr/local/share/dotnet /opt/ghc /usr/local/lib/android
-      - uses: actions/checkout@v4
+      - name: Check environment
+        run: |
+          uname -m
+          sw_vers
+          xcodebuild -version
+          xcodebuild -showsdks
+          df -h
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /Users/runner/Library/Android*
+          sudo rm -rf /usr/local/share/dotnet
+          sudo rm -rf /opt/ghc
+          sudo rm -rf /usr/local/lib/android
+          df -h
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
         with:
           fetch-depth: 1
-      - run: |
-          git config --global url."https://github.com".insteadOf "https://github.com"
+
+      - name: Initialize submodules
+        run: |
           git submodule update --init --recursive --depth 1
-      - run: |
+
+      - name: Generate Xcode project
+        run: |
           mkdir -p "$HOME/cache"
-          python3 build-system/Make/Make.py --cacheDir="$HOME/cache" --overrideXcodeVersion generateProject --configurationPath=build-system/template_minimal_development_configuration.json --codesigningInformationPath=build-system/fake-codesigning --disableProvisioningProfiles
-      - run: |
-          PROJ=$(find . -maxdepth 3 -name "Telegram.xcodeproj" | head -n 1)
-          xcodebuild -project "$PROJ" -scheme "Telegram" -configuration "Release" -sdk iphoneos -derivedDataPath "$HOME/out" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" ONLY_ACTIVE_ARCH=YES ARCHS=arm64 build
-      - run: |
+
+          python3 build-system/Make/Make.py \
+            --cacheDir="$HOME/cache" \
+            --overrideXcodeVersion \
+            generateProject \
+            --configurationPath=build-system/template_minimal_development_configuration.json \
+            --codesigningInformationPath=build-system/fake-codesigning \
+            --disableProvisioningProfiles
+
+      - name: Build Telegram
+        run: |
+          set -euo pipefail
+
+          PROJ=$(find . -type d -name "Telegram.xcodeproj" -print -quit)
+
+          if [ -z "$PROJ" ]; then
+            echo "ERROR: Telegram.xcodeproj not found"
+            exit 1
+          fi
+
+          echo "Project: $PROJ"
+
+          xcodebuild \
+            -project "$PROJ" \
+            -scheme Telegram \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath "$HOME/out" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            ONLY_ACTIVE_ARCH=YES \
+            ARCHS=arm64 \
+            build
+
+      - name: Package IPA
+        run: |
+          set -euo pipefail
+
+          APP=$(find "$HOME/out" -type d -name "Telegram.app" -print -quit)
+
+          if [ -z "$APP" ]; then
+            echo "ERROR: Telegram.app not found"
+            exit 1
+          fi
+
           mkdir -p Payload
-          cp -R $(find "$HOME/out" -name "Telegram.app" | head -n 1) Payload/
+          cp -R "$APP" Payload/
+
           zip -r -y unsigned.ipa Payload
-      - uses: actions/upload-artifact@v4
+
+          ls -lh unsigned.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
         with:
           name: unsigned-ipa
           path: unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
