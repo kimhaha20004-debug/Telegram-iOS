@@ -46,13 +46,70 @@ jobs:
             submodule.submodules/TgVoipWebrtc/tgcalls.url \
             https://github.com/TelegramMessenger/tgcalls.git
 
-          echo "Checking submodule URL:"
-          git config --get submodule.submodules/TgVoipWebrtc/tgcalls.url
-
           git submodule update --init --recursive --jobs 4
-
-          echo "Submodules initialized successfully"
           git submodule status --recursive
+
+      - name: Fix Bazel Intel SHA256
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import platform
+
+          assert platform.machine() == "x86_64"
+
+          old = "dd466352a3e4d3581b8898740ee1ff208866ccbe25f8d367c5dcb950219587e6"
+          new = "14c9bcb01303b38192e0e2895051c1bcf19bf89d7e416f5aeeeb48b6b624cfbf"
+
+          changed = []
+
+          for path in Path(".").glob("*"):
+              if path.is_file():
+                  try:
+                      text = path.read_text()
+                  except (UnicodeError, OSError):
+                      continue
+                  if old in text:
+                      path.write_text(text.replace(old, new))
+                      changed.append(str(path))
+
+          for path in Path("build-system").rglob("*"):
+              if not path.is_file():
+                  continue
+              if path.suffix not in (".py", ".json", ".txt", ".bzl"):
+                  continue
+              try:
+                  text = path.read_text()
+              except (UnicodeError, OSError):
+                  continue
+              if old in text:
+                  path.write_text(text.replace(old, new))
+                  changed.append(str(path))
+
+          if not changed:
+              raise SystemExit("ERROR: Bazel checksum configuration not found")
+
+          for path in changed:
+              print("Patched:", path)
+
+          print("Intel Bazel SHA256:", new)
+          PY
+
+          mkdir -p build-input
+
+          BAZEL="build-input/bazel-9.2.0-darwin-x86_64"
+
+          curl --fail --location --retry 3 \
+            https://github.com/bazelbuild/bazel/releases/download/9.2.0/bazel-9.2.0-darwin-x86_64 \
+            -o "$BAZEL"
+
+          echo "14c9bcb01303b38192e0e2895051c1bcf19bf89d7e416f5aeeeb48b6b624cfbf  $BAZEL" \
+            | shasum -a 256 -c -
+
+          chmod +x "$BAZEL"
+
+          "$BAZEL" --version
 
       - name: Generate Xcode project
         run: |
@@ -104,8 +161,6 @@ jobs:
             echo "ERROR: Telegram.app not found"
             exit 1
           fi
-
-          echo "Application: $APP"
 
           mkdir -p Payload
           cp -R "$APP" Payload/
