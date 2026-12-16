@@ -37,6 +37,53 @@ jobs:
           fetch-depth: 1
           submodules: false
 
+      - name: Prepare Telegram configuration
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          api_id = os.environ.get("TELEGRAM_API_ID", "")
+          api_hash = os.environ.get("TELEGRAM_API_HASH", "")
+
+          if not api_id.isdigit():
+              raise SystemExit("ERROR: Set TELEGRAM_API_ID in GitHub Secrets")
+
+          if not re.fullmatch(r"[a-fA-F0-9]{32}", api_hash):
+              raise SystemExit("ERROR: Set TELEGRAM_API_HASH in GitHub Secrets")
+
+          source = Path("build-system/template_minimal_development_configuration.json")
+          target = Path("build-system/forkgram_configuration.json")
+
+          config = json.loads(source.read_text())
+
+          config["bundle_id"] = "org.forkgram.client"
+          config["api_id"] = api_id
+          config["api_hash"] = api_hash
+
+          config["enable_siri"] = False
+          config["enable_icloud"] = False
+
+          target.write_text(json.dumps(config, indent=2))
+          target.chmod(0o600)
+
+          for key, value in config.items():
+              if isinstance(value, str) and "{!" in value:
+                  raise SystemExit(
+                      f"ERROR: Unresolved configuration placeholder: {key}"
+                  )
+
+          print("ForkGram configuration created")
+          print("Bundle ID:", config["bundle_id"])
+          PY
+
       - name: Initialize submodules
         run: |
           set -euo pipefail
@@ -97,8 +144,6 @@ jobs:
 
           for path in changed:
               print("Patched:", path)
-
-          print("Intel Bazel SHA256:", new)
           PY
 
           mkdir -p build-input
@@ -113,7 +158,6 @@ jobs:
             | shasum -a 256 -c -
 
           chmod +x "$BAZEL"
-
           "$BAZEL" --version
 
       - name: Generate Xcode project
@@ -126,11 +170,12 @@ jobs:
             --cacheDir="$HOME/cache" \
             --overrideXcodeVersion \
             generateProject \
-            --configurationPath=build-system/template_minimal_development_configuration.json \
+            --configurationPath=build-system/forkgram_configuration.json \
             --xcodeManagedCodesigning \
             --disableExtensions \
             --disableProvisioningProfiles \
-            --projectIncludeRelease
+            --projectIncludeRelease \
+            2>&1 | tee generate.log
 
       - name: Locate Xcode project
         run: |
@@ -203,6 +248,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: build-diagnostics
-          path: build.log
+          path: |
+            generate.log
+            build.log
           if-no-files-found: ignore
           retention-days: 7
