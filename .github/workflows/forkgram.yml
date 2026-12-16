@@ -19,7 +19,6 @@ jobs:
           uname -m
           sw_vers
           xcodebuild -version
-          xcodebuild -showsdks
           python3 --version
           df -h
 
@@ -54,10 +53,10 @@ jobs:
           api_hash = os.environ.get("TELEGRAM_API_HASH", "")
 
           if not api_id.isdigit():
-              raise SystemExit("ERROR: Set TELEGRAM_API_ID in GitHub Secrets")
+              raise SystemExit("ERROR: Invalid TELEGRAM_API_ID")
 
           if not re.fullmatch(r"[a-fA-F0-9]{32}", api_hash):
-              raise SystemExit("ERROR: Set TELEGRAM_API_HASH in GitHub Secrets")
+              raise SystemExit("ERROR: Invalid TELEGRAM_API_HASH")
 
           source = Path("build-system/template_minimal_development_configuration.json")
           target = Path("build-system/forkgram_configuration.json")
@@ -68,28 +67,23 @@ jobs:
           config["api_id"] = api_id
           config["api_hash"] = api_hash
           config["team_id"] = "0000000000"
-
           config["enable_siri"] = False
           config["enable_icloud"] = False
 
-          unresolved = []
-
-          for key, value in config.items():
-              if isinstance(value, str) and "{!" in value:
-                  unresolved.append(key)
+          unresolved = [
+              key for key, value in config.items()
+              if isinstance(value, str) and "{!" in value
+          ]
 
           if unresolved:
               raise SystemExit(
-                  "ERROR: Unresolved configuration placeholders: "
-                  + ", ".join(unresolved)
+                  "Unresolved configuration: " + ", ".join(unresolved)
               )
 
           target.write_text(json.dumps(config, indent=2))
           target.chmod(0o600)
 
           print("ForkGram configuration created")
-          print("Bundle ID:", config["bundle_id"])
-          print("Team ID:", config["team_id"])
           print("API credentials validated")
           PY
 
@@ -108,7 +102,14 @@ jobs:
             https://github.com/TelegramMessenger/tgcalls.git
 
           git submodule update --init --recursive --jobs 4
-          git submodule status --recursive
+
+      - name: Restore Bazel cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/cache
+          key: forkgram-bazel-v2-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            forkgram-bazel-v2-${{ runner.os }}-
 
       - name: Fix Bazel Intel SHA256
         run: |
@@ -125,31 +126,24 @@ jobs:
 
           changed = []
 
-          for path in Path(".").glob("*"):
-              if path.is_file():
-                  try:
-                      text = path.read_text()
-                  except (UnicodeError, OSError):
-                      continue
-                  if old in text:
-                      path.write_text(text.replace(old, new))
-                      changed.append(str(path))
+          paths = list(Path(".").glob("*"))
+          paths += list(Path("build-system").rglob("*"))
 
-          for path in Path("build-system").rglob("*"):
+          for path in paths:
               if not path.is_file():
                   continue
-              if path.suffix not in (".py", ".json", ".txt", ".bzl"):
-                  continue
+
               try:
                   text = path.read_text()
               except (UnicodeError, OSError):
                   continue
+
               if old in text:
                   path.write_text(text.replace(old, new))
                   changed.append(str(path))
 
           if not changed:
-              raise SystemExit("ERROR: Bazel checksum configuration not found")
+              raise SystemExit("Bazel checksum configuration not found")
 
           for path in changed:
               print("Patched:", path)
@@ -169,78 +163,76 @@ jobs:
           chmod +x "$BAZEL"
           "$BAZEL" --version
 
-      - name: Generate Xcode project
+      - name: Configure unsigned Bazel build
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("build-system/Make/Make.py")
+          text = path.read_text()
+
+          old = "    bazel_command_line.invoke_build()"
+
+          new = """
+              bazel_command_line.set_disable_provisioning_profiles()
+
+              bazel_command_line.common_build_args += [
+                  '--//Telegram:disableExtensions',
+                  '--action_env=HOME',
+                  '--repo_env=HOME',
+              ]
+
+              bazel_command_line.invoke_build()
+          """
+
+          if text.count(old) != 1:
+              raise SystemExit("Unexpected Make.py structure")
+
+          text = text.replace(old, new)
+          path.write_text(text)
+
+          compile(text, str(path), "exec")
+
+          print("Unsigned Bazel configuration enabled")
+          print("Provisioning profiles disabled")
+          print("Extensions disabled")
+          print("HOME environment enabled")
+          PY
+
+      - name: Build Telegram IPA
         run: |
           set -euo pipefail
 
           mkdir -p "$HOME/cache"
 
           python3 build-system/Make/Make.py \
+            --bazel="$PWD/build-input/bazel-9.2.0-darwin-x86_64" \
             --cacheDir="$HOME/cache" \
             --overrideXcodeVersion \
-            generateProject \
+            build \
             --configurationPath=build-system/forkgram_configuration.json \
             --xcodeManagedCodesigning \
-            --disableExtensions \
-            --disableProvisioningProfiles \
-            --projectIncludeRelease \
-            2>&1 | tee generate.log
+            --configuration=release_arm64 \
+            --buildNumber=10000 \
+            2>&1 | tee build.log
 
-      - name: Locate Xcode project
+      - name: Locate and verify IPA
         run: |
           set -euo pipefail
 
-          PROJ=$(find . -type d -name "Telegram.xcodeproj" -print -quit)
+          IPA="bazel-bin/Telegram/Telegram.ipa"
 
-          if [ -z "$PROJ" ]; then
-            echo "ERROR: Telegram.xcodeproj not found"
+          if [ ! -f "$IPA" ]; then
+            echo "ERROR: Telegram.ipa not found"
             exit 1
           fi
 
-          echo "Project: $PROJ"
-          echo "TELEGRAM_PROJECT=$PROJ" >> "$GITHUB_ENV"
-
-          xcodebuild -project "$PROJ" -list
-
-      - name: Build Telegram
-        run: |
-          set -euo pipefail
-
-          xcodebuild \
-            -project "$TELEGRAM_PROJECT" \
-            -scheme Telegram \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath "$HOME/out" \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            DEVELOPMENT_TEAM="" \
-            ONLY_ACTIVE_ARCH=NO \
-            ARCHS=arm64 \
-            COMPILER_INDEX_STORE_ENABLE=NO \
-            build 2>&1 | tee build.log
-
-      - name: Package IPA
-        run: |
-          set -euo pipefail
-
-          APP=$(find "$HOME/out" -type d -name "Telegram.app" -print -quit)
-
-          if [ -z "$APP" ]; then
-            echo "ERROR: Telegram.app not found"
-            exit 1
-          fi
-
-          echo "Application: $APP"
-
-          mkdir -p Payload
-          cp -R "$APP" Payload/
-
-          zip -r -y unsigned.ipa Payload
+          cp "$IPA" unsigned.ipa
 
           unzip -tq unsigned.ipa
+
           ls -lh unsigned.ipa
           shasum -a 256 unsigned.ipa
 
@@ -252,13 +244,18 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Save Bazel cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/cache
+          key: forkgram-bazel-v2-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+
       - name: Upload build diagnostics
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: build-diagnostics
-          path: |
-            generate.log
-            build.log
+          path: build.log
           if-no-files-found: ignore
           retention-days: 7
