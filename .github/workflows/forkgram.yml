@@ -8,8 +8,10 @@ jobs:
       - run: sudo rm -rf /Users/runner/Library/Android* /usr/local/share/dotnet /opt/ghc /usr/local/lib/android
       - uses: actions/checkout@v4
         with:
-          submodules: recursive
           fetch-depth: 1
+      - run: |
+          git config --global url."https://github.com".insteadOf "https://github.com"
+          git submodule update --init --recursive --depth 1
       - run: |
           mkdir -p "$HOME/cache"
           python3 build-system/Make/Make.py --cacheDir="$HOME/cache" --overrideXcodeVersion generateProject --configurationPath=build-system/template_minimal_development_configuration.json --codesigningInformationPath=build-system/fake-codesigning --disableProvisioningProfiles
